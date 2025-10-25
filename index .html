@@ -1,0 +1,318 @@
+import React, { useState, useCallback, useMemo } from 'react';
+import { Sparkles, Loader, FileText, Type, ChevronRight, CheckCircle, Search } from 'lucide-react';
+
+// --- Global Configuration ---
+// These variables are provided by the Canvas environment for Firebase/LLM APIs
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+const apiKey = ""; // API key is handled by the environment if left blank
+
+const API_MODEL = "gemini-2.5-flash-preview-09-2025";
+const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${API_MODEL}:generateContent?key=${apiKey}`;
+
+// --- Utility Functions for API Call ---
+
+/**
+ * Parses a simple numbered list string into an array of strings.
+ * Assumes the format: "1. Suggestion A\n2. Suggestion B\n..."
+ */
+const parseSuggestions = (text) => {
+    if (!text) return [];
+    // Regex to find numbered list items (1., 2., 3.) and capture the content after them.
+    const regex = /\d+\.\s*(.*)/g;
+    const matches = Array.from(text.matchAll(regex), match => match[1].trim());
+    return matches.length > 0 ? matches : [text.trim()]; // Fallback to raw text if parsing fails
+};
+
+/**
+ * Handles the fetch call with basic exponential backoff
+ */
+const fetchWithBackoff = async (url, options, maxRetries = 3) => {
+    for (let i = 0; i < maxRetries; i++) {
+        try {
+            const response = await fetch(url, options);
+            if (!response.ok) {
+                // Throw error if response is not ok (e.g., 400, 500)
+                throw new Error(`HTTP error! Status: ${response.status}`);
+            }
+            return response.json();
+        } catch (error) {
+            console.error(`Attempt ${i + 1} failed:`, error.message);
+            if (i === maxRetries - 1) throw error; // Re-throw on final attempt
+            const delay = Math.pow(2, i) * 1000 + Math.random() * 1000;
+            await new Promise(resolve => setTimeout(resolve, delay));
+        }
+    }
+};
+
+// --- App Component ---
+
+const App = () => {
+    const [websiteData, setWebsiteData] = useState({
+        title: 'AI-Enhanced Project: Seamless User Experience',
+        body: "This is a working draft. Use the AI Assistant panel on the right to generate content suggestions for the Title or the Body text. The integration of AI streamlines content workflows, ensuring high-quality, relevant copy with minimal friction, embodying the project's goal of advanced AI-driven UX.",
+    });
+    const [prompt, setPrompt] = useState('Generate a catchy, professional summary for a website about AI-driven web development.');
+    const [targetArea, setTargetArea] = useState('body'); // 'title' or 'body'
+    const [suggestions, setSuggestions] = useState([]);
+    const [loading, setLoading] = useState(false);
+    const [error, setError] = useState(null);
+    const [lastInserted, setLastInserted] = useState(null);
+
+    const handleGenerate = useCallback(async () => {
+        if (!prompt.trim()) {
+            setError("Please enter a prompt for the AI assistant.");
+            return;
+        }
+
+        setLoading(true);
+        setError(null);
+        setSuggestions([]);
+        setLastInserted(null);
+
+        // System Instruction guides the model's persona and output format
+        const systemInstruction = `You are a sophisticated AI Website Content Assistant specializing in generating modern, engaging, and SEO-friendly content. The user is currently drafting content for their website section focused on AI integration and web development. Based on the user's prompt and the context of their website, provide exactly three distinct, high-impact suggestions suitable for the ${targetArea === 'title' ? 'main headline or title' : 'main body paragraph'}. Format your response strictly as a numbered list of suggestions only (1., 2., 3.), with no introductory or concluding text, and ensure the suggestions are concise and ready to use.`;
+
+        const userQuery = `User Request: ${prompt}. Generate content for the website's ${targetArea}.`;
+
+        const payload = {
+            contents: [{ parts: [{ text: userQuery }] }],
+            // Enable Google Search for grounded and up-to-date suggestions
+            tools: [{ "google_search": {} }],
+            systemInstruction: {
+                parts: [{ text: systemInstruction }]
+            },
+        };
+
+        try {
+            const result = await fetchWithBackoff(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+            if (text) {
+                const parsed = parseSuggestions(text);
+                setSuggestions(parsed);
+                if (parsed.length === 0) {
+                     setError("AI generated content, but it couldn't be parsed into structured suggestions. Displaying raw text.");
+                     setSuggestions([text]);
+                }
+            } else {
+                setError("AI response was empty or malformed. Please try again.");
+            }
+        } catch (err) {
+            console.error("API Call Error:", err);
+            setError(`Failed to generate content: ${err.message}. Check console for details.`);
+        } finally {
+            setLoading(false);
+        }
+    }, [prompt, targetArea]);
+
+    const handleInsert = useCallback((suggestion) => {
+        setWebsiteData(prev => ({
+            ...prev,
+            [targetArea]: suggestion,
+        }));
+        setLastInserted(suggestion);
+        // Clear suggestions after insertion for a clean flow
+        setSuggestions([]);
+    }, [targetArea]);
+
+    const buttonClass = (isActive) =>
+        `flex items-center justify-center p-3 text-sm font-medium transition-all duration-200 rounded-lg shadow-md ${
+            isActive
+                ? 'bg-blue-600 text-white hover:bg-blue-700'
+                : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+        }`;
+
+    const labelIcon = targetArea === 'title' ? <Type size={16} className="mr-2" /> : <FileText size={16} className="mr-2" />;
+
+    return (
+        <div className="min-h-screen p-4 sm:p-8 bg-gray-50 font-sans">
+            <script src="https://cdn.tailwindcss.com"></script>
+            <div className="max-w-6xl mx-auto">
+                <header className="mb-8 text-center">
+                    <h1 className="text-4xl font-extrabold text-gray-900 flex items-center justify-center">
+                        <Sparkles className="w-8 h-8 mr-3 text-blue-600" />
+                        AI Website Content Studio
+                    </h1>
+                    <p className="text-gray-500 mt-2">Simulating AI-driven feature integration for smooth UX.</p>
+                </header>
+
+                <main className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                    {/* --- LEFT: Website Draft (The Deliverable) --- */}
+                    <div className="lg:col-span-2 bg-white p-6 sm:p-8 rounded-xl shadow-2xl border border-gray-100 h-full">
+                        <h2 className="text-2xl font-bold text-gray-800 mb-6 border-b pb-3 flex items-center">
+                            <FileText className="w-5 h-5 mr-2 text-blue-500"/>
+                            Website Content Draft
+                        </h2>
+                        <div className="space-y-6">
+                            {/* Title Editor */}
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Main Title (H1)</label>
+                                <textarea
+                                    className="w-full text-2xl font-semibold p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition-shadow resize-none"
+                                    rows="2"
+                                    value={websiteData.title}
+                                    onChange={(e) => setWebsiteData(prev => ({ ...prev, title: e.target.value }))}
+                                    onFocus={() => setTargetArea('title')}
+                                    placeholder="Enter your main headline here..."
+                                    style={{ border: targetArea === 'title' ? '2px solid #3b82f6' : '1px solid #d1d5db' }}
+                                />
+                                <p className="text-xs text-gray-400 mt-1">
+                                    {targetArea === 'title' ? 'Targeted for AI suggestions.' : 'Click to target this area for AI suggestions.'}
+                                </p>
+                            </div>
+
+                            {/* Body Editor */}
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Body Text / Summary</label>
+                                <textarea
+                                    className="w-full text-base p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition-shadow resize-none"
+                                    rows="8"
+                                    value={websiteData.body}
+                                    onChange={(e) => setWebsiteData(prev => ({ ...prev, body: e.target.value }))}
+                                    onFocus={() => setTargetArea('body')}
+                                    placeholder="Enter your main body copy here..."
+                                    style={{ border: targetArea === 'body' ? '2px solid #3b82f6' : '1px solid #d1d5db' }}
+                                />
+                                <p className="text-xs text-gray-400 mt-1">
+                                    {targetArea === 'body' ? 'Targeted for AI suggestions.' : 'Click to target this area for AI suggestions.'}
+                                </p>
+                            </div>
+
+                            {/* Live Preview Section */}
+                            <div className="pt-6 border-t mt-8">
+                                <h3 className="text-xl font-bold text-gray-700 mb-3">Live Preview (AI Design Suggestion)</h3>
+                                <div className="p-6 bg-blue-50 rounded-lg shadow-inner">
+                                    <h1 className="text-3xl sm:text-4xl font-extrabold text-blue-900 mb-4">
+                                        {websiteData.title}
+                                    </h1>
+                                    <p className="text-gray-700 leading-relaxed">
+                                        {websiteData.body}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* --- RIGHT: AI Assistant Panel (The Tool) --- */}
+                    <div className="lg:col-span-1 space-y-6">
+                        <div className="bg-white p-6 rounded-xl shadow-2xl border border-gray-100">
+                            <h2 className="text-xl font-bold text-gray-800 mb-4 pb-2 border-b flex items-center">
+                                <Sparkles className="w-5 h-5 mr-2 text-blue-500"/>
+                                AI Content Assistant
+                            </h2>
+
+                            {/* Target Selector */}
+                            <div className="mb-4">
+                                <label className="block text-sm font-medium text-gray-700 mb-2">Target Content Area:</label>
+                                <div className="flex space-x-3">
+                                    <button
+                                        onClick={() => setTargetArea('title')}
+                                        className={buttonClass(targetArea === 'title')}
+                                    >
+                                        <Type size={18} className="mr-1" /> Title
+                                    </button>
+                                    <button
+                                        onClick={() => setTargetArea('body')}
+                                        className={buttonClass(targetArea === 'body')}
+                                    >
+                                        <FileText size={18} className="mr-1" /> Body
+                                    </button>
+                                </div>
+                                <div className="mt-2 text-sm text-gray-500 flex items-center">
+                                    {labelIcon}
+                                    Currently targeting: <span className="font-semibold capitalize ml-1 text-blue-600">{targetArea}</span>
+                                </div>
+                            </div>
+
+                            {/* Prompt Input */}
+                            <div className="mb-4">
+                                <label htmlFor="prompt" className="block text-sm font-medium text-gray-700 mb-2">
+                                    What content should the AI generate?
+                                </label>
+                                <div className="relative">
+                                    <Search className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
+                                    <input
+                                        id="prompt"
+                                        type="text"
+                                        className="w-full p-3 pl-10 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500"
+                                        value={prompt}
+                                        onChange={(e) => setPrompt(e.target.value)}
+                                        placeholder="E.g., A catchy headline about speed"
+                                        disabled={loading}
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Generate Button */}
+                            <button
+                                onClick={handleGenerate}
+                                className="w-full flex items-center justify-center p-3 text-white font-semibold bg-green-500 rounded-lg shadow-lg hover:bg-green-600 transition duration-200 disabled:opacity-50"
+                                disabled={loading || !prompt.trim()}
+                            >
+                                {loading ? (
+                                    <>
+                                        <Loader className="animate-spin mr-2" size={20} />
+                                        Generating...
+                                    </>
+                                ) : (
+                                    <>
+                                        <Sparkles className="mr-2" size={20} />
+                                        Get 3 AI Suggestions
+                                    </>
+                                )}
+                            </button>
+                        </div>
+
+                        {/* --- AI Suggestions / Feedback --- */}
+                        <div className="bg-white p-6 rounded-xl shadow-2xl border border-gray-100">
+                            <h3 className="text-lg font-bold text-gray-800 mb-4">AI Suggestions</h3>
+
+                            {error && (
+                                <div className="p-3 mb-4 text-sm text-red-700 bg-red-100 rounded-lg">
+                                    Error: {error}
+                                </div>
+                            )}
+
+                            {lastInserted && (
+                                <div className="p-3 mb-4 text-sm text-green-700 bg-green-100 rounded-lg flex items-center">
+                                    <CheckCircle className="w-4 h-4 mr-2" />
+                                    Successfully inserted into the **{targetArea}**.
+                                </div>
+                            )}
+
+                            {suggestions.length === 0 && !loading && !error && !lastInserted && (
+                                <p className="text-gray-500 italic">
+                                    Suggestions will appear here after you click 'Get 3 AI Suggestions'.
+                                </p>
+                            )}
+
+                            <div className="space-y-3">
+                                {suggestions.map((suggestion, index) => (
+                                    <div
+                                        key={index}
+                                        className="p-4 border border-gray-200 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors cursor-pointer flex justify-between items-start"
+                                    >
+                                        <p className="text-sm text-gray-800 flex-1 pr-4">{suggestion}</p>
+                                        <button
+                                            onClick={() => handleInsert(suggestion)}
+                                            className="flex-shrink-0 flex items-center text-xs font-semibold text-blue-600 hover:text-blue-700 transition-all border border-blue-600 rounded-full px-3 py-1 hover:bg-blue-50"
+                                        >
+                                            Use <ChevronRight size={14} className="ml-1" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                </main>
+            </div>
+        </div>
+    );
+};
+
+export default App;
